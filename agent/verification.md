@@ -8,11 +8,15 @@ At the end of a project task or session, run the CLI verification command below 
 - For package code changes, first run `npm run lint:fix` from the repository root and review the diff for unrelated edits. It formats and auto-fixes package JavaScript; it does not format these Markdown documents.
 - For package code changes, from the repository root run `npm run lint` and `npm test -- --runInBand`. These currently check the repository, not just the new package; distinguish pre-existing failures from regressions.
 - Keep the repository lint and test checks in addition to CLI verification unless the installed CLI's verified contract explicitly replaces them. Do not assume which checks `verify` performs or invent options for it.
+- Prefer documented package scripts and CLI commands, including applicable `test:*` scripts, `verify`, and E2E and regression configuration, over custom shell or Node probes.
+- If a custom probe is necessary, keep it temporary and aligned with the project's configured page, proxy, production URL, fixtures, and browser. Do not create a parallel verification workflow that can disagree with `verify`.
 - The installed CLI provides Jest and owns its generated configuration; its implementation is shipped with the module under `node_modules/@esmj/cns-static-content-cli/src/verify.mjs`. Configure supported overrides through `.cns-static-content.json` rather than relying on a consumer-root `jest.config.js`. Tests use `__tests__` directories and names ending in `Spec.js` or `Spec.jsx`. Any template assertion is only a placeholder, not meaningful coverage.
 - ESM import/export source requires a supported Jest transformation until the CLI runner natively executes ESM. Configure overrides through `.cns-static-content.json` and declare required Babel/Jest transformer packages as direct development dependencies.
 - Playwright must be resolvable from the consumer package or a monorepo ancestor. Declare it as a direct development dependency and pin a version matching the CLI's tested version. Install Chromium separately using the matching Playwright version.
 - Test the behavior introduced or changed, including relevant failure cases. Mock CMS boundaries explicitly; passing mocked tests does not establish CMS integration success.
+- For live data, use controlled timers to test applicable transitions, refresh cleanup, overlapping attempts, failed refreshes, retained content, and terminal states.
 - For package code changes, from the package directory run `npm run build -- --no-clipboard` to validate production output without replacing the user's clipboard.
+- Do not run a production build or verification concurrently with a Parcel dev server for the same package when both use `dist`. Stop the preview first; clear generated output or cache only after diagnosing stale artifacts.
 
 ## Production output
 
@@ -35,7 +39,7 @@ Inspect output for missing content, leaked development-only markup, broken asset
 - Prefer `regression.productionUrl` as the visual baseline: configure it with the complete published content URL to compare against the local dev preview. The check is skipped when no URL is configured; do not report the live comparison as passed.
 - Compare equivalent URL input and application state, and verify that both full pages display comparable content. Report intentional or environment-dependent differences, such as fonts, CORS behavior, or host chrome, and report navigation errors explicitly; do not treat failed loading as a valid comparison.
 - Inspect the saved production, development, and (when dimensions match) diff images under the printed `test-results/visual-regression-*` directory when investigating visual warnings. Keep generated screenshots under `test-results/` and ignore that directory in version control.
-- Do not commit local development or production PNG snapshots by default. Commit snapshots only with explicit approval, a fixed browser and platform, and no reliable published reference.
+- Do not commit local development or production PNG snapshots by default. Commit snapshots only with explicit product approval, a fixed browser and platform, and no reliable published reference; document their update process and platform behavior.
 - Separate local checks from CMS-only checks: parent-page navigation, actual tracking delivery, and iframe resizing require the real integration environment. Development mocks cannot verify them.
 - If the required browser or CMS environment is unavailable, state which checks remain unverified and why.
 

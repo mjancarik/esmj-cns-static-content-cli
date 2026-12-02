@@ -70,7 +70,7 @@ Construct URLs with `URL` and `URLSearchParams`. Serialize filters with `JSON.st
 
 - Optimize API payload size with `projection`: request only the fields needed for rendering, attribution, pagination, and error handling. Verify actual response size and required fields rather than assuming a projection reduced the payload.
 - Use `embedded` for supported relations when it avoids separate requests for data the feature needs. Embed only necessary relations and combine with an appropriate projection; compare request count and payload size, since embedding can increase response size. Confirm relation support and response behavior on the selected resource.
-- Run independent requests in parallel rather than creating unnecessary request chains. Keep requests serial when a later request depends on an earlier response or another real dependency requires it.
+- Run requests in parallel only when their inputs are independent. If a response determines the next resource, filter, projection, status, or data source, wait for that response before starting the dependent request.
 - The inspected OpenAPI descriptions permit exclusion with `-`, e.g. `-content`. Do not mix included and excluded fields, except for the documented `-_id` exception.
 - Omitted fields are absent, not necessarily `null`. Handle both absent and nullable fields when rendering.
 - `WEB_PROTECTED_FIELDS` must not be returned even if explicitly projected. A property listed in a broad generated schema does not guarantee that the web API exposes it.
@@ -102,6 +102,14 @@ Confirm that the selected resource supports the relation, embedding and nested f
 - The general operations guide mentions a default maximum of 1000 unless overridden; current OpenAPI describes a resource-specific `MAX_LIMIT`. Do not hardcode 1000 as universally supported.
 - If the product forbids pagination, test the first-page rule including `nextItems: true`, and do not imply that partial counts are complete totals.
 - For statistics derived from event posts, define which event types count, whether posts or individual `details` entries count, authoritative team/opponent attribution, and handling of unattributed events and incomplete pages.
+- Do not infer display semantics from API event or type names. Product-specific mappings, units, and aggregation rules require an explicit contract and focused tests.
+- Treat human-readable commentary or other API text as a separate data source that requires explicit approval. Before parsing it, define its grammar, ordering, missing-value behavior, and fallback precedence.
+
+## Live data and refresh
+
+- Do not add live data or automatic refresh unless the user explicitly states it is required. Ask if the requirement is unclear.
+- When refresh is explicitly required, define before implementation the refresh interval; start, stop, and terminal-state conditions; timer cleanup; overlap prevention; refresh-failure behavior; whether valid content is retained; maximum polling duration, if any; and visibility or tab behavior.
+- Do not allow refresh requests to overlap. Schedule the next refresh only after evaluating the current response and terminal state, or explicitly cancel the previous request or timer.
 
 ## Example request construction
 
@@ -121,7 +129,7 @@ For filtering, add `url.searchParams.set('filter', JSON.stringify(filter))` with
 
 ## Implementation and verification
 
-- Prefer local data if freshness does not require runtime requests. Request only the fields and records the feature needs.
+- Prefer local data unless the user explicitly requires live data. When runtime requests are required, request only the fields and records the feature needs.
 - For API media images and video captions, verify the response shape and hostname. Follow [CMS and Seznam CDN images](images.md) for trim selection and URLs on `*.sdn.cz`; do not apply its CDN rules to other hosts.
 - Use read-only, documented content operations for research. Do not invoke write, voting, subscription, preview-token, or account operations just to test connectivity; even GET is not proof that an endpoint has no side effects.
 - Verify CORS in the actual preview/CMS origin. Successful server-side fetches do not prove browser access. Do not use `mode: 'no-cors'` as a workaround for unreadable responses.

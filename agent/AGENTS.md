@@ -12,7 +12,7 @@ Read only the documents relevant to the task, using the descriptions below. Mark
 - [Prerequisites](prerequisites.md): when setting up a workspace or changing dependencies and tooling.
 - [Package creation](package-creation.md): when creating a package; not needed for changes to an existing package.
 - [CMS integration and known limitations](cms.md): when implementing or changing CMS integration, tracking, links, or iframe behavior.
-- [Dependency selection and size measurement](dependencies.md): when choosing an external library or replacing it with a local helper.
+- [Dependency selection and size measurement](dependencies.md): when choosing a rendering approach or external library, or replacing a library with a local helper.
 - [CNS API integration](cns-api.md): when implementing or modifying CNS content requests through `api-web`.
 - [CMS and Seznam CDN images](images.md): when generating or modifying image URLs; apply its CDN rules only to `*.sdn.cz`, including matching images from the CNS API.
 

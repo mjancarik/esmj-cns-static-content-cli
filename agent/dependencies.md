@@ -40,3 +40,11 @@ For each candidate, compare feature coverage, shipped bytes, browser support, im
 Report the choice briefly: requirement, measured alternatives, helper complexity and test burden, selected approach, and trade-off. If measurement cannot run, report that limitation rather than presenting estimates as results.
 
 Finally, compare the affected package's production build with and without the chosen implementation where practical. The project's Parcel/CLI output may differ from the Webpack measurement because of imports, tree shaking, shared dependencies, and inlining. A smaller package-level estimate is not proof of a smaller final artifact.
+
+## Choose a rendering approach
+
+- Choose escaped string templates, native DOM APIs, or `@esmj/dom` based on the required interactions, not a generic preference for components.
+- Consider `@esmj/dom` for repeated fine-grained state changes, keyed lists, conditional branches, lifecycle cleanup, or component composition. It is less suitable merely to replace `innerHTML` in a one-time or infrequently rerendered table or report.
+- Centralized escaping and safe string or SVG construction can be smaller and clearer for static reports. `innerHTML` alone is not a reason to add a rendering dependency when inputs are validated and escaped.
+- Measure `@esmj/dom` with `@esmj/size` using the planned imports and interactions. One reported measurement for version 0.4.4 was 4,087 B minified, 1,505 B gzip, and 1,397 B Brotli; these are version-specific examples, not constants.
+- Compare measured cost with actual bundle growth, listener and lifecycle cleanup, rerender complexity, focus preservation, tests, and maintainability. If selected, declare it as a direct package dependency and verify the static-content build and browser compatibility.
