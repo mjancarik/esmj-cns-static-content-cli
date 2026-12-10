@@ -373,8 +373,9 @@ widths are the first sampled widths at which the rounded content height changes.
    `dev.proxy` routes, if configured. Results describe this observed page
    state only, not subsequent interactions or later requests. External API
    latency and availability can affect the result. Uncaught page errors fail
-   the check. If no AJAX requests are observed, the check warns rather than
-   claiming API activity was verified.
+   the check. The CLI supplies local CMS helper mocks before the production
+   content runs; these do not verify actual CMS behavior. If no AJAX requests
+   are observed, the check warns rather than claiming API activity was verified.
 6. `test:regression` compares the local dev preview against the configured
    live production URL. If no production URL is configured, the check is
    skipped and does not fail verification. Differences above the default 0.1%

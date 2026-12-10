@@ -430,6 +430,19 @@ export async function testNetwork({ cwd = process.cwd(), config, builtResult } =
       const browser = await chromium.launch({ headless: true });
       try {
         const page = await browser.newPage();
+        const mockSource = await fs.readFile(new URL('./mock.mjs', import.meta.url), 'utf8');
+        await page.addInitScript({ content: `{
+          if (globalThis.location.origin === ${JSON.stringify(proxy.url)}) {
+            const process = { env: { NODE_ENV: 'development' } };
+            const window = new Proxy(globalThis, {
+              set(target, key, value) {
+                if (!(key in target)) return Reflect.set(target, key, value);
+                return true;
+              }
+            });
+            ${mockSource}
+          }
+        }` });
         await installMeasurementProxy(page, proxy);
         const active = new Map();
         const pending = [];

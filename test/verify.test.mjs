@@ -238,6 +238,44 @@ test('network checks report page errors and zero observed AJAX requests', async 
   assert.ok(result.warnings.some((warning) => /no AJAX requests observed/i.test(warning)));
 });
 
+test('network checks supply CMS helpers before production content requests data', async (t) => {
+  let browser;
+  try {
+    browser = await chromium.launch({ headless: true });
+  } catch (error) {
+    if (!error.message.includes("Executable doesn't exist")) throw error;
+    t.skip('Playwright Chromium is not installed');
+    return;
+  }
+  await browser.close();
+  const cwd = await temporaryProject(t);
+  const upstream = http.createServer((_request, response) => {
+    response.writeHead(200, { 'access-control-allow-origin': '*' }).end('ok');
+  });
+  await new Promise((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => upstream.close(resolve)));
+  await fs.mkdir(path.join(cwd, 'node_modules'));
+  await fs.symlink(fileURLToPath(new URL('../node_modules/playwright', import.meta.url)), path.join(cwd, 'node_modules/playwright'), 'junction');
+  await fs.mkdir(path.join(cwd, 'dist'));
+  await fs.writeFile(path.join(cwd, 'dist/helper.js'), 'window.helperLoaded = true;');
+  const output = path.join(cwd, 'dist/staticContent.html');
+  await fs.writeFile(output, `<body><script>
+    $resizeStaticContent();
+    $redirectAllLinks();
+    $redirect();
+    $redirectToUrl('/example');
+    DOT.hit('example', {});
+    scriptLoader.load('/helper.js').then(() => {
+      if (window.helperLoaded) fetch('http://127.0.0.1:${upstream.address().port}/data');
+    });
+  </script></body>`);
+  const result = await testNetwork({ cwd, builtResult: { outputs: { html: output } } });
+  assert.equal(result.measurements.ajaxCount, 1);
+  assert.deepEqual(result.failures, []);
+  assert.ok(!result.warnings.some((warning) => /no AJAX requests observed/i.test(warning)));
+  assert.doesNotMatch(await fs.readFile(output, 'utf8'), /function.*resizeStaticContent/);
+});
+
 test('network checks route direct fetch and XHR through the configured target only', async (t) => {
   let browser;
   try {
