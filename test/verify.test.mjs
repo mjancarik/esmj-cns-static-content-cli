@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
+import { promisify, stripVTControlCharacters } from 'node:util';
 import { gzipSync } from 'node:zlib';
 import { PNG } from 'pngjs';
 import { chromium } from 'playwright';
@@ -583,9 +583,12 @@ test('verify CLI continues to size stage and prints a final summary after unit f
   await fs.writeFile(path.join(cwd, '.cns-static-content.json'), JSON.stringify({
     build: { entry: 'index.html', purge: false },
   }));
-  await assert.rejects(execute(process.execPath, [cli, 'verify', '--cwd', cwd], { timeout: 120000 }), (error) => {
+  await assert.rejects(execute(process.execPath, [cli, 'verify', '--cwd', cwd], {
+    timeout: 120000,
+    env: { ...process.env, FORCE_COLOR: '1' },
+  }), (error) => {
     assert.equal(error.code, 1);
-    assert.match(error.stderr, /Expected: true/);
+    assert.match(stripVTControlCharacters(error.stderr), /Expected: true/);
     assert.match(error.stdout, /test:unit: FAILED/);
     assert.match(error.stdout, /build: passed/);
     assert.match(error.stdout, /test:size:/);
