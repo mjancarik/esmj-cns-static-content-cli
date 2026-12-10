@@ -111,6 +111,29 @@ test('build bundles HTML, CSS imports, JS modules, JSON, SVG and JPEG outside th
   });
 });
 
+test('network CLI checks images in the real production build', async (t) => {
+  let browser;
+  try {
+    browser = await chromium.launch({ headless: true });
+  } catch (error) {
+    if (!error.message.includes("Executable doesn't exist")) throw error;
+    t.skip('Playwright Chromium is not installed');
+    return;
+  }
+  await browser.close();
+  const cwd = await project(t, 'assets');
+  await fs.mkdir(path.join(cwd, 'node_modules'));
+  await fs.symlink(path.join(repository, 'node_modules/playwright'), path.join(cwd, 'node_modules/playwright'), 'junction');
+  await fs.writeFile(path.join(cwd, '.cns-static-content.json'), JSON.stringify({
+    networkLimits: { imageBytes: { soft: 0, hard: 0 } },
+  }));
+  await assert.rejects(execute(process.execPath, [cli, 'test:network', '--cwd', cwd], { timeout: 120000 }), (error) => {
+    assert.equal(error.code, 1);
+    assert.match(error.stderr, /Inline image .*exceeds hard limit/);
+    return true;
+  });
+});
+
 test('mock package export is included in development and removed in production', async (t) => {
   const cwd = await project(t, 'assets');
   await fs.mkdir(path.join(cwd, 'node_modules/@esmj'), { recursive: true });

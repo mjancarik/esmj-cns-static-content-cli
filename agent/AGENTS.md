@@ -18,6 +18,7 @@ Read only the documents relevant to the task, using the descriptions below. Mark
 
 ## Ownership and consumer instructions
 
+- Never hardcode secrets, credentials, private API keys, or tokens in project source code, fixtures, or documentation, and never commit them in configuration or other files. Browser-delivered code and build artifacts are public, including values injected from environment variables. Use an approved server-side secret mechanism when credentials are required; report exposed secrets without reproducing them and follow the project's rotation process.
 - Keep general instructions in this CLI's shared documents, monorepo-specific instructions in the consumer repository, and project-specific instructions in the individual package. Follow [project documentation and instruction ownership](project-documentation.md) for the locations and links.
 - At the end of a task or session, verify the affected project using its CLI verification command and check whether its `README.md` and `TASK.md` need updating. Make necessary documentation updates and report failed or blocked verification.
 - If dependencies or instruction files are unavailable, report the limitation. Do not invent CLI or CMS behavior or edit installed dependencies to supply it.

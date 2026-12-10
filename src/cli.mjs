@@ -9,6 +9,7 @@ import {
   parseVerifyArguments,
   runVerify,
   testE2e,
+  testNetwork,
   testRegression,
   testSize,
   testUnit,
@@ -22,10 +23,11 @@ Build a Parcel HTML entry and export static HTML, CSS, and JavaScript.
 
 Commands:
   lint [paths...]           Lint source files with Biome (default: src)
-  verify                    Run unit, size, E2E, and visual regression checks
+  verify                    Run unit, size, E2E, network, and visual regression checks
   test:unit                 Run project Jest unit tests
   test:size                 Build and check HTML/CSS/JS size limits
   test:e2e                  Build, serve, and run project Playwright tests
+  test:network              Check image and AJAX budgets on the built page
   test:regression           Compare dev with the configured live production URL
 
 Verify options:
@@ -68,7 +70,7 @@ async function main() {
   let options;
   try {
     const command = process.argv[2];
-    if (['verify', 'test:unit', 'test:size', 'test:e2e', 'test:regression'].includes(command)) {
+    if (['verify', 'test:unit', 'test:size', 'test:e2e', 'test:network', 'test:regression'].includes(command)) {
       const verifyOptions = parseVerifyArguments(process.argv.slice(3));
       if (verifyOptions.help) {
         process.stdout.write(help);
@@ -80,6 +82,9 @@ async function main() {
           const failed = check.error || check.exitCode > 0 || check.failures?.length;
           const status = check.skipped ? `SKIPPED (${check.skipped})` : failed ? 'FAILED' : check.warnings?.length ? 'WARNING' : 'passed';
           process.stdout.write(`${check.name}: ${status}${check.error ? ` (${check.error})` : ''}\n`);
+          if (check.name === 'test:network' && check.measurements) {
+            process.stdout.write(`AJAX requests: ${check.measurements.ajaxCount}; images: ${check.measurements.images.length}\n`);
+          }
           if (check.artifacts) process.stdout.write(`Regression screenshots: ${check.artifacts.directory}\n`);
           for (const warning of check.warnings ?? []) process.stderr.write(`Warning: ${warning}\n`);
           for (const failure of check.failures ?? []) process.stderr.write(`Error: ${failure}\n`);
@@ -100,6 +105,14 @@ async function main() {
         process.exitCode = result.failures.length ? 1 : 0;
       } else if (command === 'test:e2e') {
         process.exitCode = await testE2e({ cwd: verifyOptions.cwd, config });
+      } else if (command === 'test:network') {
+        const result = await testNetwork({ cwd: verifyOptions.cwd, config });
+        process.stdout.write(`AJAX requests: ${result.measurements.ajaxCount}; images: ${result.measurements.images.length}\n`);
+        for (const image of result.measurements.images) process.stdout.write(`Image ${image.url}: ${image.bytes} B\n`);
+        for (const ajax of result.measurements.ajax) process.stdout.write(`AJAX ${ajax.url}: ${ajax.bytes} B, ${ajax.durationMs} ms\n`);
+        for (const warning of result.warnings) process.stderr.write(`Warning: ${warning}\n`);
+        for (const failure of result.failures) process.stderr.write(`Error: ${failure}\n`);
+        process.exitCode = result.failures.length ? 1 : 0;
       } else {
         const result = await testRegression({ cwd: verifyOptions.cwd, config });
         if (result.skipped) {

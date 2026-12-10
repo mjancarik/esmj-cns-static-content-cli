@@ -314,17 +314,32 @@ widths are the first sampled widths at which the rounded content height changes.
 
 ## Verify a project
 
-`esmj-cns-static-content-cli verify` runs all four checks and prints a summary:
+`esmj-cns-static-content-cli verify` runs the following checks and prints a summary:
 
 1. `test:unit` runs Jest with the CLI-owned config (the supplied
    `modulePaths`, `testRegex`, asset/style mocks, and `@/` alias).
 2. The production static-content build is performed once.
-3. `test:size` measures raw output bytes. Defaults are HTML 100/150 KiB,
-   CSS 50/80 KiB, and JS 200/300 KiB (soft/hard). Exceeding soft warns;
-   exceeding hard fails verification.
+3. `test:size` measures raw output bytes. Defaults are HTML 140/280 KiB,
+   CSS 40/80 KiB, and JS 50/100 KiB (soft/hard). HTML includes the embedded
+   CSS and JS. Exceeding soft warns; exceeding hard fails verification.
 4. `test:e2e` serves the generated `staticContent.html` at the configured page and runs the
    project's Playwright tests.
-5. `test:regression` compares the local dev preview against the configured
+5. `test:network` opens the production build in Chromium and measures images
+   and AJAX (`fetch` and XHR) during page load and for five seconds after the
+   load event. Default soft/hard limits are 50/100 KiB per image response,
+   3/5 AJAX requests, 50/100 KiB per AJAX response, and 200/500 ms per AJAX
+   request. Sizes are decoded response-body bytes, not compressed transfer
+   sizes; time runs from request start through the full response. Inline data
+   images still present in image elements, video posters, and computed CSS
+   (including `::before` and `::after`) at the end of the window are also
+   measured once per distinct data URL. Redirects count as separate requests.
+   Requests still in flight at the end of the
+   observation window, network failures, HTTP errors, and unavailable
+   measurements fail the check. It uses `page` and the default project's
+   `dev.proxy` routes, if configured. Results describe this observed page
+   state only, not subsequent interactions or later requests. External API
+   latency and availability can affect the result.
+6. `test:regression` compares the local dev preview against the configured
    live production URL. If no production URL is configured, the check is
    skipped and does not fail verification. Differences above the default 0.1%
    pixel ratio warn for manual review and do not fail verification.
@@ -356,9 +371,9 @@ old results when no longer needed and ignore `test-results/` in version control.
 The JavaScript API returns these paths in `artifacts`.
 
 The checks are also available individually as `test:unit`, `test:size`,
-`test:e2e`, and `test:regression`. Size and E2E commands build when run alone;
+`test:e2e`, `test:network`, and `test:regression`. Size, E2E, and network commands build when run alone;
 regression starts a dev server and does not require a production build. `verify`
-shares its production build between size and E2E checks. Unit tests
+shares its production build between size, E2E, and network checks. Unit tests
 use the CLI's Jest, jsdom environment, and CSS mock dependencies; no project Jest
 installation is required. Playwright checks use the version installed by the
 project or a monorepo ancestor, and its browser must already be installed. E2E tests should be in
@@ -373,9 +388,15 @@ configuration, and the file is never rewritten. For example:
 {
   "page": "/?parentUrl=https%3A%2F%2Fwww.sport.cz%2Farticle",
   "sizeLimits": {
-    "html": { "soft": 102400, "hard": 153600 },
-    "css": { "soft": 51200, "hard": 81920 },
-    "js": { "soft": 204800, "hard": 307200 }
+    "html": { "soft": 143360, "hard": 286720 },
+    "css": { "soft": 40960, "hard": 81920 },
+    "js": { "soft": 51200, "hard": 102400 }
+  },
+  "networkLimits": {
+    "imageBytes": { "soft": 51200, "hard": 102400 },
+    "ajaxBytes": { "soft": 51200, "hard": 102400 },
+    "ajaxCount": { "soft": 3, "hard": 5 },
+    "ajaxDurationMs": { "soft": 200, "hard": 500 }
   },
   "build": { "entry": "src/index.html", "outDir": "dist" },
   "unit": { "testEnvironment": "jsdom" },
@@ -397,7 +418,7 @@ configuration, and the file is never rewritten. For example:
 
 Run all checks from a package or monorepo root with `verify --cwd <path>`;
 select another config using `--config <path>`. The JavaScript API exports
-`runVerify`, `testUnit`, `testSize`, `testE2e`, and `testRegression` from
+`runVerify`, `testUnit`, `testSize`, `testE2e`, `testNetwork`, and `testRegression` from
 `@esmj/cns-static-content-cli/verify`.
 
 ## Lint source files

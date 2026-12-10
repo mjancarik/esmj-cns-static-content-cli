@@ -18,6 +18,25 @@ At the end of a project task or session, run the CLI verification command below 
 - For package code changes, from the package directory run `npm run build -- --no-clipboard` to validate production output without replacing the user's clipboard.
 - Do not run a production build or verification concurrently with a Parcel dev server for the same package when both use `dist`. Stop the preview first; clear generated output or cache only after diagnosing stale artifacts.
 
+## Size and network budgets
+
+The CLI's default soft/hard limits below apply unless the project overrides them in `.cns-static-content.json`. Exceeding a soft limit warns; exceeding a hard limit fails. Check the installed CLI's behavior and project configuration rather than assuming these defaults apply to every version.
+
+| Measurement | Soft | Hard |
+| --- | ---: | ---: |
+| HTML output | 140 KiB | 280 KiB |
+| CSS output | 40 KiB | 80 KiB |
+| JS output | 50 KiB | 100 KiB |
+| Each image | 50 KiB | 100 KiB |
+| AJAX requests | 3 | 5 |
+| Each AJAX response | 50 KiB | 100 KiB |
+| Each AJAX request duration | 200 ms | 500 ms |
+
+- `test:size` measures raw output bytes. HTML includes embedded CSS and JavaScript; the standalone CSS and JavaScript are also measured separately.
+- `test:network` opens the production build at the configured page in Chromium and observes images and fetch/XHR requests during load and for five seconds after the load event. It measures decoded response-body bytes, not compressed transfer bytes, and full request duration. Embedded data images still present at the end are also checked.
+- The network check covers only the observed page state, not later activity or interactions. Failures, unfinished requests, HTTP errors, and unavailable measurements fail the check; live network latency and availability can affect the result. Report such limitations rather than claiming the entire application was measured.
+- Use `sizeLimits` and `networkLimits` for supported project-specific overrides; do not silently raise limits merely to make a check pass. See the CLI README for configuration and measurement details.
+
 ## Production output
 
 The production CLI bundles content, purges unused CSS, validates JavaScript as ES2018, and exports these artifacts under the package's default `dist` directory:

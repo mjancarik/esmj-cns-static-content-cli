@@ -8,6 +8,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { gzipSync } from 'node:zlib';
 import { PNG } from 'pngjs';
 import { chromium } from 'playwright';
 
@@ -17,6 +18,7 @@ import {
   parseVerifyArguments,
   startStaticServer,
   testE2e,
+  testNetwork,
   testRegression,
   testSize,
   verifyDefaults,
@@ -55,9 +57,9 @@ test('default size limits use raw bytes and project config can centrally overrid
   const cwd = await temporaryProject(t);
   const defaults = await loadVerifyConfig(cwd);
   assert.deepEqual(defaults.sizeLimits, {
-    html: { soft: 102400, hard: 153600 },
-    css: { soft: 51200, hard: 81920 },
-    js: { soft: 204800, hard: 307200 },
+    html: { soft: 143360, hard: 286720 },
+    css: { soft: 40960, hard: 81920 },
+    js: { soft: 51200, hard: 102400 },
   });
   assert.equal(defaults.e2e.testDir, 'e2e');
   assert.equal(defaults.regression.maxDiffPixelRatio, 0.001);
@@ -114,6 +116,112 @@ test('size config rejects invalid thresholds', async (t) => {
     sizeLimits: { html: { soft: 20, hard: 10 } },
   }));
   await assert.rejects(loadVerifyConfig(cwd), /sizeLimits\.html/);
+});
+
+test('network checks observe decoded response sizes, request counts and full durations', async (t) => {
+  let browser;
+  try {
+    browser = await chromium.launch({ headless: true });
+  } catch (error) {
+    if (!error.message.includes("Executable doesn't exist")) throw error;
+    t.skip('Playwright Chromium is not installed');
+    return;
+  }
+  await browser.close();
+  const cwd = await temporaryProject(t);
+  const fixture = http.createServer((request, response) => {
+    response.setHeader('Access-Control-Allow-Origin', '*');
+    if (request.url === '/image') {
+      response.setHeader('Content-Type', 'image/svg+xml');
+      response.end(`<svg xmlns="http://www.w3.org/2000/svg"><!--${'x'.repeat(51200)}--></svg>`);
+    } else if (request.url === '/large') {
+      response.setHeader('Content-Encoding', 'gzip');
+      response.end(gzipSync(Buffer.alloc(102401, 65)));
+    } else if (request.url === '/slow') {
+      setTimeout(() => response.end('slow'), 650);
+    } else {
+      response.end('ok');
+    }
+  });
+  await new Promise((resolve) => fixture.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => fixture.close(resolve)));
+  const fixtureUrl = `http://127.0.0.1:${fixture.address().port}`;
+  await fs.mkdir(path.join(cwd, 'node_modules'));
+  await fs.symlink(fileURLToPath(new URL('../node_modules/playwright', import.meta.url)), path.join(cwd, 'node_modules/playwright'), 'junction');
+  await fs.mkdir(path.join(cwd, 'dist'));
+  const output = path.join(cwd, 'dist/staticContent.html');
+  const inlineImage = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg"><!--${'x'.repeat(102400)}--></svg>`).toString('base64');
+  const cssImage = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>').toString('base64');
+  await fs.writeFile(output, `
+    <style>main::before { content: url("data:image/svg+xml;base64,${cssImage}"); }</style>
+    <main></main>
+    <img src="${fixtureUrl}/image">
+    <img src="data:image/svg+xml;base64,${inlineImage}">
+    <script>
+      for (const resource of ['large', 'slow', 'a', 'b', 'c']) fetch('${fixtureUrl}/' + resource);
+      setTimeout(() => fetch('${fixtureUrl}/late'), 500);
+    </script>
+  `);
+  const config = await loadVerifyConfig(cwd);
+  const result = await testNetwork({ cwd, config, builtResult: { outputs: { html: output } } });
+  assert.equal(result.measurements.ajaxCount, 6);
+  assert.equal(result.measurements.ajax.find((item) => item.url.endsWith('/large')).bytes, 102401);
+  assert.ok(result.measurements.ajax.find((item) => item.url.endsWith('/slow')).durationMs > 500);
+  assert.equal(result.measurements.images.length, 3);
+  assert.ok(result.warnings.some((warning) => warning.includes('Image') && warning.includes('soft')));
+  assert.ok(result.failures.some((failure) => failure.includes('Inline image') && failure.includes('hard')));
+  assert.ok(result.failures.some((failure) => failure.includes('AJAX requests') && failure.includes('hard')));
+  assert.ok(result.failures.some((failure) => failure.includes('AJAX response') && failure.includes('hard')));
+  assert.ok(result.failures.some((failure) => failure.includes('AJAX duration') && failure.includes('hard')));
+});
+
+test('network checks use the configured proxy and report failed or unfinished requests', async (t) => {
+  let browser;
+  try {
+    browser = await chromium.launch({ headless: true });
+  } catch (error) {
+    if (!error.message.includes("Executable doesn't exist")) throw error;
+    t.skip('Playwright Chromium is not installed');
+    return;
+  }
+  await browser.close();
+  const cwd = await temporaryProject(t);
+  const upstream = http.createServer((request, response) => {
+    if (request.url !== '/pending') {
+      response.writeHead(request.url === '/missing' ? 404 : 200).end('ok');
+    }
+  });
+  await new Promise((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => upstream.close(resolve)));
+  await fs.mkdir(path.join(cwd, 'node_modules'));
+  await fs.symlink(fileURLToPath(new URL('../node_modules/playwright', import.meta.url)), path.join(cwd, 'node_modules/playwright'), 'junction');
+  await fs.mkdir(path.join(cwd, 'dist'));
+  await fs.writeFile(path.join(cwd, '.cns-static-content.json'), JSON.stringify({
+    page: '/preview?parentUrl=test',
+    dev: { proxy: { '/__proxy/api': `http://127.0.0.1:${upstream.address().port}` } },
+  }));
+  const output = path.join(cwd, 'dist/staticContent.html');
+  await fs.writeFile(output, `
+    <script>
+      for (const resource of ['ok', 'missing', 'pending']) fetch('/__proxy/api/' + resource).catch(() => {});
+      fetch('http://127.0.0.1:1/unreachable').catch(() => {});
+    </script>
+  `);
+  const result = await testNetwork({ cwd, builtResult: { outputs: { html: output } } });
+  assert.equal(result.measurements.ajaxCount, 4);
+  assert.ok(result.measurements.ajax.some((item) => item.url.endsWith('/__proxy/api/ok')));
+  assert.ok(result.warnings.some((warning) => warning.includes('AJAX requests') && warning.includes('soft')));
+  assert.ok(result.failures.some((failure) => failure.includes('HTTP 404')));
+  assert.ok(result.failures.some((failure) => failure.includes('unreachable') && failure.includes('failed')));
+  assert.ok(result.failures.some((failure) => failure.includes('pending') && failure.includes('did not finish')));
+});
+
+test('network config rejects invalid thresholds', async (t) => {
+  const cwd = await temporaryProject(t);
+  await fs.writeFile(path.join(cwd, '.cns-static-content.json'), JSON.stringify({
+    networkLimits: { ajaxCount: { soft: 6, hard: 5 } },
+  }));
+  await assert.rejects(loadVerifyConfig(cwd), /networkLimits\.ajaxCount/);
 });
 
 test('regression skips without a production URL and rejects invalid configured URLs', async (t) => {
@@ -413,8 +521,8 @@ test('regression saves real browser screenshots and a visible diff', async (t) =
 });
 
 test('verify defaults are exposed for central policy inspection', () => {
-  assert.equal(verifyDefaults.sizeLimits.html.soft, 100 * 1024);
-  assert.equal(verifyDefaults.sizeLimits.html.hard, 150 * 1024);
+  assert.equal(verifyDefaults.sizeLimits.html.soft, 140 * 1024);
+  assert.equal(verifyDefaults.sizeLimits.html.hard, 280 * 1024);
 });
 
 test('responsive measurements collapse unchanged widths and emit application placeholder CSS', () => {

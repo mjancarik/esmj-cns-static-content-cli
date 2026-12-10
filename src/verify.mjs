@@ -9,6 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import pixelmatch from 'pixelmatch';
 import { PNG } from 'pngjs';
 import { build } from './build.mjs';
+import { createDevProxyServer, loadDevProxyConfig } from './dev-proxy.mjs';
 import { normalizeProjectPage } from './project-page.mjs';
 
 const require = createRequire(import.meta.url);
@@ -17,9 +18,15 @@ const DEFAULT_CONFIG = {
   page: '/',
   build: {},
   sizeLimits: {
-    html: { soft: 50 * 1024, hard: 100 * 1024 },
+    html: { soft: 140 * 1024, hard: 280 * 1024 },
     css: { soft: 40 * 1024, hard: 80 * 1024 },
     js: { soft: 50 * 1024, hard: 100 * 1024 },
+  },
+  networkLimits: {
+    imageBytes: { soft: 50 * 1024, hard: 100 * 1024 },
+    ajaxBytes: { soft: 50 * 1024, hard: 100 * 1024 },
+    ajaxCount: { soft: 3, hard: 5 },
+    ajaxDurationMs: { soft: 200, hard: 500 },
   },
   unit: {},
   e2e: { testDir: 'e2e', testMatch: '**/*.spec.{js,jsx,ts,tsx}' },
@@ -76,15 +83,26 @@ export async function loadVerifyConfig(cwd, configPath) {
     ...projectConfig,
     build: { ...DEFAULT_CONFIG.build, ...projectConfig.build },
     sizeLimits: { ...DEFAULT_CONFIG.sizeLimits, ...projectConfig.sizeLimits },
+    networkLimits: { ...DEFAULT_CONFIG.networkLimits, ...projectConfig.networkLimits },
     unit: { ...DEFAULT_CONFIG.unit, ...projectConfig.unit },
     e2e: { ...DEFAULT_CONFIG.e2e, ...projectConfig.e2e },
     regression: { ...DEFAULT_CONFIG.regression, ...projectConfig.regression },
   };
   validateSizeLimits(config.sizeLimits);
+  validateNetworkLimits(config.networkLimits);
   validatePixelRatio(config.regression.maxDiffPixelRatio);
   validateProductionUrl(config.regression.productionUrl);
   config.page = normalizeProjectPage(config.page);
   return config;
+}
+
+function validateNetworkLimits(limits) {
+  for (const name of ['imageBytes', 'ajaxBytes', 'ajaxCount', 'ajaxDurationMs']) {
+    const limit = limits?.[name];
+    if (!limit || !Number.isSafeInteger(limit.soft) || !Number.isSafeInteger(limit.hard) || limit.soft < 0 || limit.hard < limit.soft) {
+      throw new Error(`networkLimits.${name} must define non-negative integer soft and hard limits, with hard >= soft.`);
+    }
+  }
 }
 
 function validateSizeLimits(sizeLimits) {
@@ -362,6 +380,133 @@ async function loadProjectPlaywright(projectDir) {
   return { chromium };
 }
 
+function resourceLabel(request) {
+  const url = new URL(request.url());
+  return `${url.origin}${url.pathname}`;
+}
+
+function checkNetworkLimit(value, limit, label, unit, warnings, failures) {
+  const description = `${label}: ${value}${unit} (soft ${limit.soft}${unit}, hard ${limit.hard}${unit})`;
+  if (value > limit.hard) failures.push(`${description}: exceeds hard limit`);
+  else if (value > limit.soft) warnings.push(`${description}: exceeds soft limit`);
+}
+
+async function inlineImageUrls(page) {
+  const urls = new Set();
+  for (const frame of page.frames()) {
+    const found = await frame.evaluate(() => {
+      const images = new Set();
+      const add = (value) => {
+        if (typeof value === 'string' && /^data:image\//i.test(value)) images.add(value);
+      };
+      for (const element of document.querySelectorAll('*')) {
+        if (element instanceof HTMLImageElement) add(element.currentSrc || element.src);
+        if (element instanceof SVGImageElement) add(element.href.baseVal);
+        if (element instanceof HTMLVideoElement) add(element.poster);
+        for (const pseudo of [null, '::before', '::after']) {
+          const style = getComputedStyle(element, pseudo);
+          for (const property of ['background-image', 'border-image-source', 'list-style-image', 'mask-image', 'content']) {
+            for (const match of style.getPropertyValue(property).matchAll(/url\((?:"([^"]*)"|'([^']*)'|([^)]*))\)/g)) {
+              add(match[1] ?? match[2] ?? match[3]?.trim());
+            }
+          }
+        }
+      }
+      return [...images];
+    });
+    for (const url of found) urls.add(url);
+  }
+  return urls;
+}
+
+export async function testNetwork({ cwd = process.cwd(), config, builtResult } = {}) {
+  const projectDir = path.resolve(cwd);
+  const verifyConfig = config ?? await loadVerifyConfig(projectDir);
+  validateNetworkLimits(verifyConfig.networkLimits);
+  return withBuiltServer(projectDir, verifyConfig, builtResult, async (staticUrl) => {
+    const routes = await loadDevProxyConfig(projectDir);
+    let proxy;
+    let url = staticUrl;
+    if (routes.length) {
+      const port = await findAvailablePort();
+      proxy = createDevProxyServer({ routes, port, parcelPort: Number(new URL(staticUrl).port) });
+      await new Promise((resolve, reject) => {
+        proxy.once('error', reject);
+        proxy.listen(port, '127.0.0.1', resolve);
+      });
+      url = `http://127.0.0.1:${port}`;
+    }
+    try {
+      const { chromium } = await loadProjectPlaywright(projectDir);
+      const browser = await chromium.launch({ headless: true });
+      try {
+        const page = await browser.newPage();
+        const active = new Map();
+        const pending = [];
+        const measurements = { ajaxCount: 0, images: [], ajax: [] };
+        const warnings = [];
+        const failures = [];
+        page.on('request', (request) => {
+          const type = request.resourceType();
+          if (!['image', 'xhr', 'fetch'].includes(type)) return;
+          active.set(request, type);
+          if (type !== 'image') measurements.ajaxCount += 1;
+        });
+        page.on('requestfailed', (request) => {
+          if (!active.has(request)) return;
+          active.delete(request);
+          failures.push(`Network request failed: ${resourceLabel(request)} (${request.failure()?.errorText ?? 'unknown error'})`);
+        });
+        page.on('requestfinished', (request) => {
+          const type = active.get(request);
+          if (!type) return;
+          active.delete(request);
+          pending.push((async () => {
+            const response = await request.response();
+            if (!response) throw new Error(`No response for ${resourceLabel(request)}.`);
+            const label = resourceLabel(request);
+            if (response.status() >= 400) failures.push(`Network request returned HTTP ${response.status()}: ${label}`);
+            const redirect = response.status() >= 300 && response.status() < 400;
+            const bytes = redirect ? 0 : (await response.body()).length;
+            if (type === 'image') {
+              measurements.images.push({ url: label, bytes });
+              checkNetworkLimit(bytes, verifyConfig.networkLimits.imageBytes, `Image ${label}`, ' B', warnings, failures);
+            } else {
+              const durationMs = request.timing().responseEnd;
+              if (!Number.isFinite(durationMs) || durationMs < 0) throw new Error(`Response duration unavailable for ${label}.`);
+              measurements.ajax.push({ url: label, bytes, durationMs });
+              checkNetworkLimit(bytes, verifyConfig.networkLimits.ajaxBytes, `AJAX response ${label}`, ' B', warnings, failures);
+              checkNetworkLimit(durationMs, verifyConfig.networkLimits.ajaxDurationMs, `AJAX duration ${label}`, ' ms', warnings, failures);
+            }
+          })().catch((error) => {
+            failures.push(`Unable to measure ${resourceLabel(request)}: ${error.message}`);
+          }));
+        });
+        const response = await page.goto(`${url}${normalizeProjectPage(verifyConfig.page)}`, { waitUntil: 'load', timeout: 30000 });
+        if (!response?.ok()) throw new Error(`Network check page returned ${response ? `HTTP ${response.status()}` : 'no HTTP response'}.`);
+        await page.waitForTimeout(5000);
+        page.removeAllListeners('request');
+        page.removeAllListeners('requestfailed');
+        page.removeAllListeners('requestfinished');
+        for (const request of active.keys()) failures.push(`Network request did not finish within the observation window: ${resourceLabel(request)}`);
+        await Promise.all(pending);
+        for (const [index, inlineUrl] of [...await inlineImageUrls(page)].entries()) {
+          const label = `Inline image ${index + 1}`;
+          const bytes = (await (await fetch(inlineUrl)).arrayBuffer()).byteLength;
+          measurements.images.push({ url: label, bytes });
+          checkNetworkLimit(bytes, verifyConfig.networkLimits.imageBytes, label, ' B', warnings, failures);
+        }
+        checkNetworkLimit(measurements.ajaxCount, verifyConfig.networkLimits.ajaxCount, 'AJAX requests', '', warnings, failures);
+        return { measurements, warnings, failures };
+      } finally {
+        await browser.close();
+      }
+    } finally {
+      if (proxy) await new Promise((resolve, reject) => proxy.close((error) => error ? reject(error) : resolve()));
+    }
+  });
+}
+
 async function takeScreenshot(browser, url, regressionConfig) {
   const page = await browser.newPage({ viewport: regressionConfig.viewport ?? { width: 1280, height: 720 } });
   try {
@@ -456,8 +601,10 @@ export async function runVerify({ cwd = process.cwd(), config: configPath } = {}
     checks.push({ name: 'test:size', ...size });
     const e2e = await testE2e({ cwd: projectDir, config, builtResult }).catch((error) => ({ error: error.message }));
     checks.push({ name: 'test:e2e', ...(typeof e2e === 'number' ? { exitCode: e2e } : e2e) });
+    const network = await testNetwork({ cwd: projectDir, config, builtResult }).catch((error) => ({ error: error.message }));
+    checks.push({ name: 'test:network', ...network });
   } else {
-    for (const name of ['test:size', 'test:e2e']) checks.push({ name, skipped: 'production build failed' });
+    for (const name of ['test:size', 'test:e2e', 'test:network']) checks.push({ name, skipped: 'production build failed' });
   }
   const regression = await testRegression({ cwd: projectDir, config }).catch((error) => ({ error: error.message }));
   checks.push({ name: 'test:regression', ...regression });
