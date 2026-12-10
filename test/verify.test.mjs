@@ -559,6 +559,9 @@ test('responsive measurements collapse unchanged widths and emit application pla
 });
 
 test('responsive CSS settings are validated and support a custom viewport range', () => {
+  assert.equal(normalizeResponsiveOptions(true).waitMs, 5000);
+  assert.equal(normalizeResponsiveOptions({ waitMs: 0 }).waitMs, 0);
+  assert.throws(() => normalizeResponsiveOptions({ waitMs: 2147483648 }), /responsiveCss\.waitMs/);
   assert.deepEqual(normalizeResponsiveOptions(false).enabled, false);
   assert.deepEqual(normalizeResponsiveOptions({ minWidth: 360, maxWidth: 1440, step: 8 }).minWidth, 360);
   assert.throws(() => normalizeResponsiveOptions({ minWidth: 1600 }), /minWidth must be less/);

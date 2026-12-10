@@ -290,6 +290,32 @@ This enables responsive profiling, opens Chromium visibly, and slows browser
 actions by 100 ms. It closes the browser when profiling finishes. A graphical
 display and Playwright's full Chromium installation are required.
 
+After the page load event, profiling waits 5 seconds by default, once before
+sampling widths. Set the delay in milliseconds in the project configuration:
+
+```json
+{
+  "responsiveCss": { "waitMs": 1500 }
+}
+```
+
+The setting does not enable profiling; use a responsive CSS flag or the build
+API. An explicit build API `waitMs` overrides the project setting. Use `0` to
+disable the delay. The profiler also waits for fonts and an optional selector.
+Fixed delays do not guarantee that data is ready or that a measured height is
+the largest possible for later content or interactions; check the resulting
+page and heights with representative data.
+
+The measurement wrapper supplies a local no-op `$resizeStaticContent` helper;
+it is not added to the production HTML or a substitute for testing the CMS
+integration. Fetch and XHR failures, including cancelled requests and HTTP
+errors, observed during profiling fail the build instead of generating
+responsive CSS. Requests still in flight at the final measurement produce a
+warning because content may be incomplete. The check covers only requests
+observed during the profiling pass. A failure can leave the standard generated
+HTML, CSS and JavaScript files in the output directory; the build has not
+completed and they have not yet passed the final ES2018 check.
+
 The JavaScript build API also accepts `responsiveCss: true` or an options object:
 
 ```js

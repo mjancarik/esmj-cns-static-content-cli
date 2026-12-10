@@ -6,6 +6,8 @@ import { normalizeProjectPage } from './project-page.mjs';
 
 const require = createRequire(import.meta.url);
 
+class ResponsiveApiError extends Error {}
+
 const DEFAULTS = {
   selector: 'main',
   minWidth: 320,
@@ -16,7 +18,7 @@ const DEFAULTS = {
   includeAmpIframe: true,
   debug: false,
   waitForSelector: null,
-  waitMs: 0,
+  waitMs: 5000,
 };
 
 export function normalizeResponsiveOptions(input = true) {
@@ -53,8 +55,8 @@ export function normalizeResponsiveOptions(input = true) {
   if (options.waitForSelector !== null && typeof options.waitForSelector !== 'string') {
     throw new Error('responsiveCss.waitForSelector must be a CSS selector string or null.');
   }
-  if (!Number.isFinite(options.waitMs) || options.waitMs < 0) {
-    throw new Error('responsiveCss.waitMs must be a non-negative number.');
+  if (!Number.isFinite(options.waitMs) || options.waitMs < 0 || options.waitMs > 2147483647) {
+    throw new Error('responsiveCss.waitMs must be a number from 0 to 2147483647 milliseconds.');
   }
   return { ...options, enabled: true };
 }
@@ -121,7 +123,7 @@ function startStaticServer(rootDirectory, indexFile, pagePath) {
         : extension === '.css' ? 'text/css; charset=utf-8'
           : extension === '.js' ? 'text/javascript; charset=utf-8' : 'application/octet-stream';
       if (isPage) {
-        data = Buffer.from(`<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body><main data-cns-responsive-root>${data.toString('utf8')}</main></body></html>`);
+        data = Buffer.from(`<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><script>if (!('$resizeStaticContent' in window)) window.$resizeStaticContent = () => {};</script></head><body><main data-cns-responsive-root>${data.toString('utf8')}</main></body></html>`);
       }
       response.writeHead(200, { 'content-type': type, 'content-length': data.length });
       response.end(data);
@@ -162,44 +164,90 @@ export async function generateResponsiveCss({ htmlPath, outputPath, options = tr
     const page = await browser.newPage({
       viewport: { width: settings.maxWidth, height: settings.viewportHeight },
     });
-    await page.goto(`${server.url}${pageUrl}`, { waitUntil: 'networkidle' });
-    await page.evaluate(() => document.fonts.ready);
-    if (settings.waitForSelector) await page.locator(settings.waitForSelector).waitFor();
-    if (settings.waitMs > 0) await page.waitForTimeout(settings.waitMs);
-    const targetSelector = settings.selector === 'main'
-      ? 'main[data-cns-responsive-root]'
-      : settings.selector;
-    const target = page.locator(targetSelector);
-    const count = await target.count();
-    if (count === 0) {
-      throw new Error(`Responsive CSS target not found: ${settings.selector}`);
-    }
+    const pending = new Set();
+    const errors = [];
+    const isApi = (request) => ['fetch', 'xhr'].includes(request.resourceType());
+    const describe = (request) => {
+      const url = new URL(request.url());
+      return `${request.method()} ${url.origin}${url.pathname}`;
+    };
+    const onRequest = (request) => { if (isApi(request)) pending.add(request); };
+    const onResponse = (response) => {
+      const request = response.request();
+      if (isApi(request) && response.status() >= 400) errors.push(`${describe(request)} returned HTTP ${response.status()}`);
+    };
+    const onFinished = (request) => pending.delete(request);
+    const onFailed = (request) => {
+      if (isApi(request)) errors.push(`${describe(request)} failed: ${request.failure()?.errorText ?? 'unknown error'}`);
+      pending.delete(request);
+    };
+    const checkErrors = (cause) => {
+      if (errors.length) throw new ResponsiveApiError(`Responsive CSS API request failed: ${errors.join('; ')}`, cause ? { cause } : undefined);
+    };
+    page.on('request', onRequest);
+    page.on('response', onResponse);
+    page.on('requestfinished', onFinished);
+    page.on('requestfailed', onFailed);
+    try {
+      const response = await page.goto(`${server.url}${pageUrl}`, { waitUntil: 'load' });
+      if (!response?.ok()) throw new Error(`Responsive CSS page returned ${response ? `HTTP ${response.status()}` : 'no HTTP response'}.`);
+      await Promise.all([
+        page.evaluate(() => document.fonts.ready),
+        ...(settings.waitForSelector ? [page.locator(settings.waitForSelector).waitFor()] : []),
+        ...(settings.waitMs > 0 ? [page.waitForTimeout(settings.waitMs)] : []),
+      ]);
+      checkErrors();
+      const targetSelector = settings.selector === 'main'
+        ? 'main[data-cns-responsive-root]'
+        : settings.selector;
+      const target = page.locator(targetSelector);
+      const count = await target.count();
+      if (count === 0) {
+        throw new Error(`Responsive CSS target not found: ${settings.selector}`);
+      }
 
-    const actualMeasurements = [];
-    const widths = [];
-    for (let width = settings.maxWidth; width >= settings.minWidth; width -= settings.step) widths.push(width);
-    if (widths.at(-1) !== settings.minWidth) widths.push(settings.minWidth);
-    for (const width of widths) {
-      await page.setViewportSize({ width, height: settings.viewportHeight });
-      actualMeasurements.push(await target.evaluate((element, includeAmpIframe) => {
-        const rootFontSize = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
-        const rect = element.getBoundingClientRect();
-        const height = Math.max(element.scrollHeight, rect.height, element.clientHeight);
-        const iframe = element.querySelector('amp-iframe');
-        const iframeRect = iframe?.getBoundingClientRect();
-        const style = iframe ? getComputedStyle(iframe) : null;
-        return {
-          width: window.innerWidth,
-          heightRem: height / rootFontSize,
-          ampIframeVisible: Boolean(includeAmpIframe && iframe && iframeRect.width > 0 && iframeRect.height > 0 && style.visibility !== 'hidden' && style.display !== 'none'),
-        };
-      }, settings.includeAmpIframe));
+      const actualMeasurements = [];
+      const widths = [];
+      for (let width = settings.maxWidth; width >= settings.minWidth; width -= settings.step) widths.push(width);
+      if (widths.at(-1) !== settings.minWidth) widths.push(settings.minWidth);
+      for (const width of widths) {
+        await page.setViewportSize({ width, height: settings.viewportHeight });
+        checkErrors();
+        actualMeasurements.push(await target.evaluate((element, includeAmpIframe) => {
+          const rootFontSize = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+          const rect = element.getBoundingClientRect();
+          const height = Math.max(element.scrollHeight, rect.height, element.clientHeight);
+          const iframe = element.querySelector('amp-iframe');
+          const iframeRect = iframe?.getBoundingClientRect();
+          const style = iframe ? getComputedStyle(iframe) : null;
+          return {
+            width: window.innerWidth,
+            heightRem: height / rootFontSize,
+            ampIframeVisible: Boolean(includeAmpIframe && iframe && iframeRect.width > 0 && iframeRect.height > 0 && style.visibility !== 'hidden' && style.display !== 'none'),
+          };
+        }, settings.includeAmpIframe));
+      }
+      checkErrors();
+      if (pending.size) {
+        console.warn(`Responsive CSS: ${pending.size} API request(s) still in flight; measured heights may be incomplete.`);
+      }
+      const css = formatResponsiveCss(actualMeasurements, settings);
+      await fs.writeFile(outputPath, css, 'utf8');
+      return { outputPath, css, measurements: summarizeResponsiveMeasurements(actualMeasurements, settings.roundToRem) };
+    } catch (error) {
+      if (!(error instanceof ResponsiveApiError)) checkErrors(error);
+      throw error;
+    } finally {
+      page.off('request', onRequest);
+      page.off('response', onResponse);
+      page.off('requestfinished', onFinished);
+      page.off('requestfailed', onFailed);
     }
-    const css = formatResponsiveCss(actualMeasurements, settings);
-    await fs.writeFile(outputPath, css, 'utf8');
-    return { outputPath, css, measurements: summarizeResponsiveMeasurements(actualMeasurements, settings.roundToRem) };
   } finally {
-    if (browser) await browser.close();
-    await server.close();
+    try {
+      if (browser) await browser.close();
+    } finally {
+      await server.close();
+    }
   }
 }

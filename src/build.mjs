@@ -11,7 +11,7 @@ import { JSDOM } from 'jsdom';
 import htmlpretty from 'pretty';
 import purgecssPackage from 'purgecss';
 import { generateResponsiveCss, normalizeResponsiveOptions } from './responsive-css.mjs';
-import { loadProjectPage, normalizeProjectPage } from './project-page.mjs';
+import { loadProjectConfig, normalizeProjectPage } from './project-page.mjs';
 import { acquireBuildOutput } from './output-lock.mjs';
 
 const require = createRequire(import.meta.url);
@@ -701,11 +701,23 @@ export async function build(inputOptions = {}) {
   if (typeof options.publicUrl !== 'string' || !options.publicUrl.trim()) {
     throw new Error('publicUrl must be a non-empty string.');
   }
-  const responsiveOptions = normalizeResponsiveOptions(options.responsiveCss);
+  let responsiveOptions = normalizeResponsiveOptions(options.responsiveCss);
   const projectDir = path.resolve(options.cwd);
-  const page = responsiveOptions.enabled
-    ? options.page === undefined ? await loadProjectPage(projectDir) : normalizeProjectPage(options.page)
-    : '/';
+  let page = '/';
+  if (responsiveOptions.enabled) {
+    const config = await loadProjectConfig(projectDir);
+    if (config.responsiveCss !== undefined &&
+      (!config.responsiveCss || typeof config.responsiveCss !== 'object' || Array.isArray(config.responsiveCss))) {
+      throw new Error('responsiveCss in project config must be an object.');
+    }
+    if (config.responsiveCss?.waitMs !== undefined) normalizeResponsiveOptions({ waitMs: config.responsiveCss.waitMs });
+    const explicit = typeof options.responsiveCss === 'object' ? options.responsiveCss : {};
+    responsiveOptions = normalizeResponsiveOptions({
+      ...(config.responsiveCss?.waitMs === undefined ? {} : { waitMs: config.responsiveCss.waitMs }),
+      ...explicit,
+    });
+    page = normalizeProjectPage(options.page === undefined ? config.page : options.page);
+  }
   const entryPath = resolveProjectPath(projectDir, options.entry);
   const outDir = resolveProjectPath(projectDir, options.outDir);
   const indexHtmlPath = path.join(outDir, path.basename(options.entry));

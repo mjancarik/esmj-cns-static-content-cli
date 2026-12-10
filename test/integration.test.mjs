@@ -51,6 +51,18 @@ async function artifacts(result) {
   return { html, css, js, dom };
 }
 
+async function requireBrowser(t) {
+  try {
+    const browser = await chromium.launch({ headless: true });
+    await browser.close();
+    return true;
+  } catch (error) {
+    if (!error.message.includes("Executable doesn't exist")) throw error;
+    t.skip('Playwright Chromium is not installed');
+    return false;
+  }
+}
+
 function stubClipboard(t, implementation) {
   const original = clipboardy.writeSync;
   clipboardy.writeSync = implementation;
@@ -329,16 +341,21 @@ test('responsive CSS profiling uses CLI Playwright outside the CLI project', asy
   let pageDom;
   const launchOptions = [];
   const visited = [];
+  const waits = [];
   chromium.launch = async (options) => {
     launchOptions.push(options);
     return {
       newPage: async () => ({
+        on: () => {},
+        off: () => {},
         goto: async (url) => {
           visited.push(url);
           const response = await fetch(url);
           assert.equal(response.status, 200);
           pageDom = new JSDOM(await response.text());
+          return { ok: () => response.ok, status: () => response.status };
         },
+        waitForTimeout: async (ms) => { waits.push(ms); },
         evaluate: async () => {},
         locator: (selector) => ({
           count: async () => pageDom.window.document.querySelectorAll(selector).length,
@@ -351,6 +368,7 @@ test('responsive CSS profiling uses CLI Playwright outside the CLI project', asy
   };
   await fs.writeFile(path.join(cwd, '.cns-static-content.json'), JSON.stringify({
     page: '/preview?parentUrl=https%3A%2F%2Fwww.sport.cz%2Farticle',
+    responsiveCss: { waitMs: 25 },
   }));
   const result = await build({
     cwd,
@@ -360,6 +378,7 @@ test('responsive CSS profiling uses CLI Playwright outside the CLI project', asy
   });
   assert.equal(result.outputs.responsiveCss, path.join(cwd, 'dist/__CLASS__.css'));
   assert.equal(new URL(visited[0]).pathname + new URL(visited[0]).search, '/preview?parentUrl=https%3A%2F%2Fwww.sport.cz%2Farticle');
+  assert.deepEqual(waits, [25]);
   assert.equal(
     await fs.readFile(result.outputs.responsiveCss, 'utf8'),
     '__CLASS__ {\n  height: 10rem;\n}\n\n@media only screen and (max-width: 320px) {\n  __CLASS__ {\n    height: 20rem;\n  }\n}\n',
@@ -370,18 +389,27 @@ test('responsive CSS profiling uses CLI Playwright outside the CLI project', asy
   await generateResponsiveCss({
     htmlPath: result.outputs.html,
     outputPath: result.outputs.responsiveCss,
-    options: { selector: '#message', minWidth: 320, maxWidth: 324, step: 4, debug: true },
+    options: { selector: '#message', minWidth: 320, maxWidth: 324, step: 4, debug: true, waitMs: 0 },
   });
   await assert.rejects(generateResponsiveCss({
     htmlPath: result.outputs.html,
     outputPath: result.outputs.responsiveCss,
-    options: { selector: '#missing', minWidth: 320, maxWidth: 324, step: 4 },
+    options: { selector: '#missing', minWidth: 320, maxWidth: 324, step: 4, waitMs: 0 },
   }), /Responsive CSS target not found: #missing/);
   assert.deepEqual(launchOptions, [
     { headless: true },
     { headless: false, slowMo: 100 },
     { headless: true },
   ]);
+  await build({
+    cwd, clipboard: false, page: '/other',
+    responsiveCss: { minWidth: 320, maxWidth: 324, step: 4, waitMs: 0 },
+  });
+  assert.deepEqual(waits, [25]);
+  assert.equal(new URL(visited.at(-1)).pathname, '/other');
+  await fs.writeFile(path.join(cwd, '.cns-static-content.json'), JSON.stringify({ responsiveCss: { waitMs: -1 } }));
+  await assert.rejects(build({ cwd, clipboard: false, responsiveCss: true }), /responsiveCss\.waitMs/);
+  await fs.access(path.join(cwd, 'dist/staticContent.html'));
 });
 
 test('responsive CSS measures generated content using the configured page query', async (t) => {
@@ -406,9 +434,93 @@ test('responsive CSS measures generated content using the configured page query'
   const result = await build({
     cwd,
     clipboard: false,
-    responsiveCss: { selector: '#message', minWidth: 320, maxWidth: 324, step: 4 },
+    responsiveCss: { selector: '#message', minWidth: 320, maxWidth: 324, step: 4, waitMs: 0 },
   });
   assert.match(await fs.readFile(result.outputs.responsiveCss, 'utf8'), /height: 20rem/);
+});
+
+test('responsive CSS waits for delayed data and makes the CMS resize helper available locally', async (t) => {
+  if (!await requireBrowser(t)) return;
+  const cwd = await project(t, 'assets');
+  const api = http.createServer((_request, response) => {
+    response.writeHead(200, { 'content-type': 'application/json', 'access-control-allow-origin': '*' });
+    response.end('{"height":240}');
+  });
+  await new Promise((resolve) => api.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => api.close(resolve)));
+  const htmlPath = path.join(cwd, 'page.html');
+  const outputPath = path.join(cwd, 'responsive.css');
+  await fs.writeFile(htmlPath, `<style>
+    #statistics.ready { height: 240px; }
+    @media (min-width: 1000px) { #statistics.ready { height: 400px; } }
+    </style><div id="statistics"></div><script>
+    window.$resizeStaticContent();
+    setTimeout(async () => {
+      const data = await (await fetch('http://127.0.0.1:${api.address().port}/stats')).json();
+      if (data.height === 240) document.querySelector('#statistics').className = 'ready';
+    }, 40);
+  </script>`);
+  const result = await generateResponsiveCss({
+    htmlPath, outputPath,
+    options: { minWidth: 320, maxWidth: 1280, step: 960, waitMs: 200 },
+  });
+  assert.match(result.css, /height: 25rem/);
+  assert.match(result.css, /height: 15rem/);
+  assert.doesNotMatch(await fs.readFile(htmlPath, 'utf8'), /resizeStaticContent\s*=/);
+});
+
+test('responsive CSS rejects caught API errors rather than measuring fallback content', async (t) => {
+  if (!await requireBrowser(t)) return;
+  const cwd = await project(t, 'assets');
+  const api = http.createServer((_request, response) => {
+    response.writeHead(404, { 'access-control-allow-origin': '*' }).end('missing');
+  });
+  await new Promise((resolve) => api.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => api.close(resolve)));
+  const htmlPath = path.join(cwd, 'page.html');
+  const outputPath = path.join(cwd, 'responsive.css');
+  await fs.writeFile(htmlPath, `<script>fetch('http://127.0.0.1:${api.address().port}/missing').catch(() => {});</script>`);
+  await assert.rejects(generateResponsiveCss({
+    htmlPath, outputPath,
+    options: { minWidth: 320, maxWidth: 324, step: 4, waitMs: 100 },
+  }), (error) => {
+    assert.match(error.message, /HTTP 404/);
+    assert.equal(error.cause, undefined);
+    return true;
+  });
+  await assert.rejects(fs.access(outputPath), { code: 'ENOENT' });
+});
+
+test('responsive CSS reports transport failures and warns about pending requests', async (t) => {
+  if (!await requireBrowser(t)) return;
+  const cwd = await project(t, 'assets');
+  const api = http.createServer((_request, response) => {
+    response.setHeader('access-control-allow-origin', '*');
+  });
+  await new Promise((resolve) => api.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => api.close(resolve)));
+  const htmlPath = path.join(cwd, 'page.html');
+  const outputPath = path.join(cwd, 'responsive.css');
+  const options = { minWidth: 320, maxWidth: 324, step: 4, waitMs: 100 };
+  await fs.writeFile(htmlPath, `<script>
+    const request = new XMLHttpRequest();
+    request.open('GET', 'http://127.0.0.1:${api.address().port}/abort?private=hidden');
+    request.send();
+    setTimeout(() => request.abort(), 20);
+  </script>`);
+  await assert.rejects(generateResponsiveCss({ htmlPath, outputPath, options }), (error) => {
+    assert.match(error.message, /Responsive CSS API request failed/);
+    assert.doesNotMatch(error.message, /private=hidden/);
+    return true;
+  });
+  await assert.rejects(fs.access(outputPath), { code: 'ENOENT' });
+  await fs.writeFile(htmlPath, `<div style="height: 160px"></div><script>
+    fetch('http://127.0.0.1:${api.address().port}/pending').catch(() => {});
+  </script>`);
+  const warning = t.mock.method(console, 'warn');
+  const result = await generateResponsiveCss({ htmlPath, outputPath, options });
+  assert.match(result.css, /height: 10rem/);
+  assert.match(warning.mock.calls[0].arguments[0], /still in flight/);
 });
 
 test('responsive CSS reports the matching browser installation command', async (t) => {

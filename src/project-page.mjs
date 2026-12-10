@@ -13,13 +13,13 @@ export function normalizeProjectPage(page = '/') {
   return `${url.pathname}${url.search}${url.hash}`;
 }
 
-export async function loadProjectPage(projectDir) {
+export async function loadProjectConfig(projectDir) {
   const configPath = path.join(projectDir, '.cns-static-content.json');
   let contents;
   try {
     contents = await fs.readFile(configPath, 'utf8');
   } catch (error) {
-    if (error.code === 'ENOENT') return '/';
+    if (error.code === 'ENOENT') return {};
     throw error;
   }
   let config;
@@ -31,5 +31,10 @@ export async function loadProjectPage(projectDir) {
   if (!config || Array.isArray(config) || typeof config !== 'object') {
     throw new Error('Project config must contain a JSON object.');
   }
+  return config;
+}
+
+export async function loadProjectPage(projectDir) {
+  const config = await loadProjectConfig(projectDir);
   return normalizeProjectPage(config.page);
 }
