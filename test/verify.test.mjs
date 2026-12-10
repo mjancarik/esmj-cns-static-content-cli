@@ -216,6 +216,74 @@ test('network checks use the configured proxy and report failed or unfinished re
   assert.ok(result.failures.some((failure) => failure.includes('pending') && failure.includes('did not finish')));
 });
 
+test('network checks report page errors and zero observed AJAX requests', async (t) => {
+  let browser;
+  try {
+    browser = await chromium.launch({ headless: true });
+  } catch (error) {
+    if (!error.message.includes("Executable doesn't exist")) throw error;
+    t.skip('Playwright Chromium is not installed');
+    return;
+  }
+  await browser.close();
+  const cwd = await temporaryProject(t);
+  await fs.mkdir(path.join(cwd, 'node_modules'));
+  await fs.symlink(fileURLToPath(new URL('../node_modules/playwright', import.meta.url)), path.join(cwd, 'node_modules/playwright'), 'junction');
+  await fs.mkdir(path.join(cwd, 'dist'));
+  const output = path.join(cwd, 'dist/staticContent.html');
+  await fs.writeFile(output, '<script>throw new Error("widget startup failed")</script>');
+  const result = await testNetwork({ cwd, builtResult: { outputs: { html: output } } });
+  assert.equal(result.measurements.ajaxCount, 0);
+  assert.ok(result.failures.some((failure) => failure.includes('widget startup failed')));
+  assert.ok(result.warnings.some((warning) => /no AJAX requests observed/i.test(warning)));
+});
+
+test('network checks route direct fetch and XHR through the configured target only', async (t) => {
+  let browser;
+  try {
+    browser = await chromium.launch({ headless: true });
+  } catch (error) {
+    if (!error.message.includes("Executable doesn't exist")) throw error;
+    t.skip('Playwright Chromium is not installed');
+    return;
+  }
+  await browser.close();
+  const cwd = await temporaryProject(t);
+  const requests = [];
+  const upstream = http.createServer((request, response) => {
+    requests.push(request.url);
+    response.setHeader('Access-Control-Allow-Origin', '*');
+    response.writeHead(request.url.startsWith('/base/missing') ? 404 : 200).end('ok');
+  });
+  await new Promise((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => upstream.close(resolve)));
+  await fs.mkdir(path.join(cwd, 'node_modules'));
+  await fs.symlink(fileURLToPath(new URL('../node_modules/playwright', import.meta.url)), path.join(cwd, 'node_modules/playwright'), 'junction');
+  await fs.mkdir(path.join(cwd, 'dist'));
+  const target = `http://127.0.0.1:${upstream.address().port}/base`;
+  await fs.writeFile(path.join(cwd, '.cns-static-content.json'), JSON.stringify({
+    dev: { proxy: { '/__proxy/api': target, '/__proxy/nested': `${target}/nested` } },
+  }));
+  const output = path.join(cwd, 'dist/staticContent.html');
+  await fs.writeFile(output, `<script>
+    fetch(new Request('${target}/one?filter=a%20b'));
+    const xhr = new XMLHttpRequest();
+    xhr.open('GET', '${target}/missing');
+    xhr.send();
+    fetch('${target}x/outside');
+    fetch('${target}?x=1');
+    fetch('${target}/nested/hello');
+  </script>`);
+  const result = await testNetwork({ cwd, builtResult: { outputs: { html: output } } });
+  assert.equal(result.measurements.ajaxCount, 5);
+  assert.ok(result.measurements.ajax.some((item) => item.url.endsWith('/__proxy/api/one')));
+  assert.ok(result.failures.some((failure) => failure.includes('HTTP 404') && failure.includes('/__proxy/api/missing')));
+  assert.ok(result.measurements.ajax.some((item) => item.url.endsWith('/basex/outside')));
+  assert.ok(result.measurements.ajax.some((item) => item.url.endsWith('/__proxy/nested/hello')));
+  assert.ok(requests.includes('/base/one?filter=a%20b'));
+  assert.ok(requests.includes('/base?x=1'));
+});
+
 test('network config rejects invalid thresholds', async (t) => {
   const cwd = await temporaryProject(t);
   await fs.writeFile(path.join(cwd, '.cns-static-content.json'), JSON.stringify({

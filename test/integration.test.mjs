@@ -439,6 +439,42 @@ test('responsive CSS measures generated content using the configured page query'
   assert.match(await fs.readFile(result.outputs.responsiveCss, 'utf8'), /height: 20rem/);
 });
 
+test('responsive build routes production API URLs through the configured proxy', async (t) => {
+  if (!await requireBrowser(t)) return;
+  const cwd = await project(t, 'assets');
+  const requests = [];
+  const api = http.createServer((request, response) => {
+    requests.push(request.url);
+    response.writeHead(request.url === '/base/missing' ? 404 : 200, { 'content-type': 'application/json' }).end('{"height":240}');
+  });
+  await new Promise((resolve) => api.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => api.close(resolve)));
+  const target = `http://127.0.0.1:${api.address().port}/base`;
+  await fs.writeFile(path.join(cwd, '.cns-static-content.json'), JSON.stringify({
+    dev: { proxy: { '/__proxy/api': target } },
+  }));
+  await fs.appendFile(path.join(cwd, 'src/index.js'), `
+    fetch('${target}/stats?kind=one').then((response) => response.json()).then((data) => {
+      document.querySelector('#message').style.height = data.height + 'px';
+    });
+  `);
+  const result = await build({
+    cwd, clipboard: false,
+    responsiveCss: { selector: '#message', minWidth: 320, maxWidth: 324, step: 4, waitMs: 200 },
+  });
+  assert.match(await fs.readFile(result.outputs.responsiveCss, 'utf8'), /height: 15rem/);
+  assert.deepEqual(requests, ['/base/stats?kind=one']);
+  const html = await fs.readFile(result.outputs.html, 'utf8');
+  assert.ok(html.includes(target));
+  assert.doesNotMatch(html, /__proxy\/api/);
+  await fs.appendFile(path.join(cwd, 'src/index.js'), `\nfetch('${target}/missing').catch(() => {});\n`);
+  await assert.rejects(build({
+    cwd, clipboard: false,
+    responsiveCss: { selector: '#message', minWidth: 320, maxWidth: 324, step: 4, waitMs: 200 },
+  }), /HTTP 404/);
+  await assert.rejects(fs.access(result.outputs.responsiveCss), { code: 'ENOENT' });
+});
+
 test('responsive CSS waits for delayed data and makes the CMS resize helper available locally', async (t) => {
   if (!await requireBrowser(t)) return;
   const cwd = await project(t, 'assets');

@@ -68,6 +68,8 @@ test('dev proxy forwards only local read requests to configured routes', async (
   assert.equal(requests[0].headers.authorization, undefined);
   assert.equal(requests[0].headers.cookie, undefined);
   assert.equal(requests[0].headers.accept, 'application/json');
+  await fetch(`${base}/__proxy/api?x=1`);
+  assert.equal(requests[1].url, '/base?x=1');
   assert.equal((await fetch(`${base}/__proxy/api`, { method: 'HEAD' })).status, 201);
   assert.equal((await fetch(`${base}/__proxy/api`, { method: 'POST' })).status, 405);
   assert.equal((await fetch(`${base}/__proxy/api`, { headers: { origin: 'https://attacker.example' } })).status, 403);
@@ -82,7 +84,7 @@ test('dev proxy forwards only local read requests to configured routes', async (
   });
   assert.equal(invalidHostStatus, 403);
   assert.equal(await (await fetch(`${base}/__proxy/apix`)).text(), 'parcel');
-  assert.equal(requests.length, 2);
+  assert.equal(requests.length, 3);
 });
 
 test('dev proxy reports upstream failures and timeouts', async (t) => {

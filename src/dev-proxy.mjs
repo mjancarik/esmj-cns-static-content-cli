@@ -73,7 +73,7 @@ function proxyTarget(route, requestUrl) {
     }
   }
   const url = new URL(route.target);
-  url.pathname = `${url.pathname.replace(/\/$/, '')}${suffix || '/'}`;
+  url.pathname = `${url.pathname.replace(/\/$/, '')}${suffix}` || '/';
   url.search = query;
   return url;
 }
@@ -177,7 +177,7 @@ export function createDevProxyServer({ routes, port, parcelPort, timeoutMs = TIM
     const pathname = request.url.split('?')[0];
     const route = routes.find(({ prefix }) => pathname === prefix || pathname.startsWith(`${prefix}/`));
     if (!route) return proxyParcel(request, response, parcelPort);
-    if (!isLocalRequest(request, port)) return response.writeHead(403).end('Dev proxy requires a local same-origin request');
+    if (!isLocalRequest(request, port || server.address().port)) return response.writeHead(403).end('Dev proxy requires a local same-origin request');
     return proxyApi(request, response, route, timeoutMs);
   });
   server.on('upgrade', (request, socket, head) => {

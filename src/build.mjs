@@ -797,6 +797,7 @@ async function buildArtifacts({ options, projectDir, entryPath, outDir, indexHtm
         outputPath: path.join(outDir, '__CLASS__.css'),
         options: responsiveOptions,
         page,
+        projectDir,
       })
     : null;
 

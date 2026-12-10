@@ -316,6 +316,14 @@ observed during the profiling pass. A failure can leave the standard generated
 HTML, CSS and JavaScript files in the output directory; the build has not
 completed and they have not yet passed the final ES2018 check.
 
+For local responsive measurement and `test:network`, configured `dev.proxy`
+targets also map matching direct production fetch/XHR URLs to their local proxy
+routes. The longest matching target path wins; duplicate targets are rejected.
+Queries are preserved, and the proxy's read-only, header, redirect, and path
+restrictions still apply. This browser-only mapping does not change the
+production bundle or establish that production-origin CORS works. Requests
+from workers or other origins are not rewritten.
+
 The JavaScript build API also accepts `responsiveCss: true` or an options object:
 
 ```js
@@ -364,7 +372,9 @@ widths are the first sampled widths at which the rounded content height changes.
    measurements fail the check. It uses `page` and the default project's
    `dev.proxy` routes, if configured. Results describe this observed page
    state only, not subsequent interactions or later requests. External API
-   latency and availability can affect the result.
+   latency and availability can affect the result. Uncaught page errors fail
+   the check. If no AJAX requests are observed, the check warns rather than
+   claiming API activity was verified.
 6. `test:regression` compares the local dev preview against the configured
    live production URL. If no production URL is configured, the check is
    skipped and does not fail verification. Differences above the default 0.1%

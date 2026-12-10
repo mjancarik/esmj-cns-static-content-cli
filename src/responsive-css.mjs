@@ -3,6 +3,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { normalizeProjectPage } from './project-page.mjs';
+import { installMeasurementProxy, startMeasurementProxy } from './measurement-proxy.mjs';
 
 const require = createRequire(import.meta.url);
 
@@ -143,14 +144,16 @@ function startStaticServer(rootDirectory, indexFile, pagePath) {
   });
 }
 
-export async function generateResponsiveCss({ htmlPath, outputPath, options = true, page: projectPage = '/' }) {
+export async function generateResponsiveCss({ htmlPath, outputPath, options = true, page: projectPage = '/', projectDir }) {
   const settings = normalizeResponsiveOptions(options);
   if (!settings.enabled) return null;
   const pageUrl = normalizeProjectPage(projectPage);
   const { chromium } = await import('playwright');
   const server = await startStaticServer(path.dirname(htmlPath), path.basename(htmlPath), new URL(pageUrl, 'http://localhost').pathname);
   let browser;
+  let proxy;
   try {
+    proxy = projectDir ? await startMeasurementProxy(projectDir, server.url) : { url: server.url, routes: [] };
     try {
       browser = await chromium.launch({
         headless: !settings.debug,
@@ -164,6 +167,7 @@ export async function generateResponsiveCss({ htmlPath, outputPath, options = tr
     const page = await browser.newPage({
       viewport: { width: settings.maxWidth, height: settings.viewportHeight },
     });
+    await installMeasurementProxy(page, proxy);
     const pending = new Set();
     const errors = [];
     const isApi = (request) => ['fetch', 'xhr'].includes(request.resourceType());
@@ -189,7 +193,7 @@ export async function generateResponsiveCss({ htmlPath, outputPath, options = tr
     page.on('requestfinished', onFinished);
     page.on('requestfailed', onFailed);
     try {
-      const response = await page.goto(`${server.url}${pageUrl}`, { waitUntil: 'load' });
+      const response = await page.goto(`${proxy.url}${pageUrl}`, { waitUntil: 'load' });
       if (!response?.ok()) throw new Error(`Responsive CSS page returned ${response ? `HTTP ${response.status()}` : 'no HTTP response'}.`);
       await Promise.all([
         page.evaluate(() => document.fonts.ready),
@@ -247,7 +251,11 @@ export async function generateResponsiveCss({ htmlPath, outputPath, options = tr
     try {
       if (browser) await browser.close();
     } finally {
-      await server.close();
+      try {
+        if (proxy?.close) await proxy.close();
+      } finally {
+        await server.close();
+      }
     }
   }
 }

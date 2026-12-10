@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import pixelmatch from 'pixelmatch';
 import { PNG } from 'pngjs';
 import { build } from './build.mjs';
-import { createDevProxyServer, loadDevProxyConfig } from './dev-proxy.mjs';
+import { installMeasurementProxy, startMeasurementProxy } from './measurement-proxy.mjs';
 import { normalizeProjectPage } from './project-page.mjs';
 
 const require = createRequire(import.meta.url);
@@ -424,28 +424,19 @@ export async function testNetwork({ cwd = process.cwd(), config, builtResult } =
   const verifyConfig = config ?? await loadVerifyConfig(projectDir);
   validateNetworkLimits(verifyConfig.networkLimits);
   return withBuiltServer(projectDir, verifyConfig, builtResult, async (staticUrl) => {
-    const routes = await loadDevProxyConfig(projectDir);
-    let proxy;
-    let url = staticUrl;
-    if (routes.length) {
-      const port = await findAvailablePort();
-      proxy = createDevProxyServer({ routes, port, parcelPort: Number(new URL(staticUrl).port) });
-      await new Promise((resolve, reject) => {
-        proxy.once('error', reject);
-        proxy.listen(port, '127.0.0.1', resolve);
-      });
-      url = `http://127.0.0.1:${port}`;
-    }
+    const proxy = await startMeasurementProxy(projectDir, staticUrl);
     try {
       const { chromium } = await loadProjectPlaywright(projectDir);
       const browser = await chromium.launch({ headless: true });
       try {
         const page = await browser.newPage();
+        await installMeasurementProxy(page, proxy);
         const active = new Map();
         const pending = [];
         const measurements = { ajaxCount: 0, images: [], ajax: [] };
         const warnings = [];
         const failures = [];
+        page.on('pageerror', (error) => failures.push(`Uncaught page error: ${error.message}`));
         page.on('request', (request) => {
           const type = request.resourceType();
           if (!['image', 'xhr', 'fetch'].includes(type)) return;
@@ -482,7 +473,7 @@ export async function testNetwork({ cwd = process.cwd(), config, builtResult } =
             failures.push(`Unable to measure ${resourceLabel(request)}: ${error.message}`);
           }));
         });
-        const response = await page.goto(`${url}${normalizeProjectPage(verifyConfig.page)}`, { waitUntil: 'load', timeout: 30000 });
+        const response = await page.goto(`${proxy.url}${normalizeProjectPage(verifyConfig.page)}`, { waitUntil: 'load', timeout: 30000 });
         if (!response?.ok()) throw new Error(`Network check page returned ${response ? `HTTP ${response.status()}` : 'no HTTP response'}.`);
         await page.waitForTimeout(5000);
         page.removeAllListeners('request');
@@ -497,12 +488,13 @@ export async function testNetwork({ cwd = process.cwd(), config, builtResult } =
           checkNetworkLimit(bytes, verifyConfig.networkLimits.imageBytes, label, ' B', warnings, failures);
         }
         checkNetworkLimit(measurements.ajaxCount, verifyConfig.networkLimits.ajaxCount, 'AJAX requests', '', warnings, failures);
+        if (measurements.ajaxCount === 0) warnings.push('No AJAX requests observed; API activity was not verified.');
         return { measurements, warnings, failures };
       } finally {
         await browser.close();
       }
     } finally {
-      if (proxy) await new Promise((resolve, reject) => proxy.close((error) => error ? reject(error) : resolve()));
+      await proxy.close();
     }
   });
 }
